@@ -5,7 +5,8 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sendUserMessage } from '@browser/chat-generation'
-import { compactChatIfDue, rebuildChatSummary } from '@browser/chat-compaction'
+import { compactChatIfDue, compactChatNow, rebuildChatSummary } from '@browser/chat-compaction'
+import { subscribe } from '@browser/events'
 import { saveCharacter } from '@browser/db/characters'
 import {
   addMessage,
@@ -375,6 +376,60 @@ describe('a backlog bigger than the model can read at once', () => {
     // ...and the reply was built on that summary.
     const prompt = calls.find((c) => c.stream)!.messages
     expect(prompt[1].content).toContain(SUMMARY_TEXT)
+  })
+})
+
+describe('progress and manual compression', () => {
+  it('reports progress after every chunk, then ends', async () => {
+    stubOllama({ contextTokens: 8192 })
+    const chatId = await makeChatWithHistory(120)
+    const events: Array<{ active: boolean; done?: number; total?: number }> = []
+    const unsubscribe = subscribe('chat:compacting', (e) => events.push(e))
+
+    await compactChatIfDue(chatId)
+    unsubscribe()
+
+    const total = 120 - DEFAULT_COMPACTION_KEEP_RECENT
+    expect(events[0]).toEqual({ chatId, active: true, done: 0, total })
+    const dones = events.filter((e) => e.active).map((e) => e.done!)
+    expect(dones.length).toBeGreaterThan(2)
+    expect([...dones].sort((a, b) => a - b)).toEqual(dones)
+    expect(dones.at(-1)).toBe(total)
+    expect(events.at(-1)).toEqual({ chatId, active: false })
+  })
+
+  it('compresses now without waiting for a whole block, building on the summary', async () => {
+    const { calls } = stubOllama()
+    const chatId = await makeChatWithHistory(60)
+    await compactChatIfDue(chatId)
+    for (let i = 0; i < 5; i++) await addMessage(chatId, 'user', `more ${i}`)
+
+    // Five new messages: far below a block, so the automatic pass waits...
+    expect(await compactChatIfDue(chatId)).toBeNull()
+    // ...but the button folds them straight away, into the existing notes.
+    const result = await compactChatNow(chatId)
+    expect(result!.folded).toBe(5)
+    expect(result!.keptVerbatim).toBe(DEFAULT_COMPACTION_KEEP_RECENT)
+    expect(calls.filter((c) => !c.stream).at(-1)!.messages[0].content).toContain('EXISTING SUMMARY')
+  })
+
+  it('says so when there is nothing to compress', async () => {
+    stubOllama()
+    const chatId = await makeChatWithHistory(DEFAULT_COMPACTION_KEEP_RECENT)
+    expect(await compactChatNow(chatId)).toBeNull()
+  })
+
+  it('reports a manual failure instead of swallowing it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url.endsWith('/api/ps')
+          ? new Response(JSON.stringify({ models: [{ name: 'test-model', context_length: 8192 }] }))
+          : new Response('upstream exploded', { status: 500 })
+      )
+    )
+    const chatId = await makeChatWithHistory(40)
+    await expect(compactChatNow(chatId)).rejects.toThrow(/upstream exploded/)
   })
 })
 

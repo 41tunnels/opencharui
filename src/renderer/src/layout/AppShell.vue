@@ -87,8 +87,25 @@ onMounted(() => {
     void store.handleGenerationCancelled(chatId)
     void store.refreshChats()
   })
-  unsubCompacting = window.api.chat.onCompacting(({ chatId, active }) => {
+  unsubCompacting = window.api.chat.onCompacting(({ chatId, active, done, total }) => {
     store.compactingChatId = active ? chatId : null
+    store.compactionProgress =
+      active && done !== undefined && total !== undefined ? { chatId, done, total } : null
+    // Every chunk saves the summary, so pick it up as it lands rather than
+    // only once the whole pass is over — the story so far and the context
+    // gauge both read it.
+    if (store.activeChat?.id === chatId && (!active || (done ?? 0) > 0)) {
+      void window.api.chats
+        .get(chatId)
+        .then((fresh) => {
+          const current = store.activeChat
+          if (current?.id !== chatId) return
+          current.summary = fresh.summary
+          current.summarizedThrough = fresh.summarizedThrough
+          current.summarizedAt = fresh.summarizedAt
+        })
+        .catch(() => {})
+    }
   })
 })
 

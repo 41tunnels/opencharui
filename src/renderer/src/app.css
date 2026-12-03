@@ -239,6 +239,15 @@ body {
     color: var(--status-warn);
   }
 
+  /* A thin determinate bar — history compression reports it chunk by chunk. */
+  .ui-progress-track {
+    background-color: var(--border-hairline);
+  }
+
+  .ui-progress-fill {
+    background-color: var(--text-accent);
+  }
+
   html.dark .ui-text-warn {
     color: var(--status-warn-dark);
   }

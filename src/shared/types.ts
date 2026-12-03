@@ -271,6 +271,11 @@ export interface ChatThinkingEvent {
 export interface ChatCompactingEvent {
   chatId: string
   active: boolean
+  /** Messages folded so far in this pass, and how many it set out to
+   * fold. A long backlog goes in several chunks, so these move while
+   * `active` stays true. Absent once the pass has ended. */
+  done?: number
+  total?: number
 }
 
 export interface ChatDoneEvent {

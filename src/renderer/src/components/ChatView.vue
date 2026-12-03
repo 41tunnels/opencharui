@@ -25,6 +25,7 @@ const props = defineProps<{
   isGenerating: boolean
   /** A history compaction pass is running for this chat. */
   isCompacting: boolean
+  compactionProgress?: { done: number; total: number } | null
   summary?: string
   summarizedThrough?: string
   error: string | null
@@ -105,6 +106,19 @@ const contextUsage = computed(() => {
 const contextUsageLabel = computed(() =>
   contextUsage.value ? formatContextUsageLabel(contextUsage.value) : null
 )
+
+const compactionPercent = computed(() => {
+  const p = props.compactionProgress
+  if (!p || p.total <= 0) return '0%'
+  return `${Math.round((p.done / p.total) * 100)}%`
+})
+
+const compactionTitle = computed(() => {
+  const p = props.compactionProgress
+  return p
+    ? `Folded ${p.done} of ${p.total} older messages into the story so far`
+    : 'Folding older turns into the story-so-far summary'
+})
 
 const contextUsageClass = computed(() => {
   const percent = contextUsage.value?.percent ?? 0
@@ -789,13 +803,32 @@ const requestDelete = (message: Message) => {
             v-if="tokenSpeedLabel || contextUsageLabel || isCompacting"
             class="ui-mono-sm flex flex-row items-center gap-2 tabular-nums md:flex-col md:items-end md:gap-1"
           >
-            <p
+            <div
               v-if="isCompacting"
-              class="ui-text-subtle animate-pulse"
-              title="Folding older turns into the story-so-far summary"
+              class="flex flex-col items-end gap-0.5"
+              :title="compactionTitle"
             >
-              compressing...
-            </p>
+              <p class="ui-text-subtle animate-pulse">
+                {{
+                  compactionProgress
+                    ? `compressing ${compactionProgress.done}/${compactionProgress.total}`
+                    : 'compressing...'
+                }}
+              </p>
+              <div
+                v-if="compactionProgress && compactionProgress.total > 0"
+                class="ui-progress-track h-0.5 w-20 overflow-hidden rounded-full"
+                role="progressbar"
+                aria-label="History compression"
+                :aria-valuenow="compactionProgress.done"
+                :aria-valuemax="compactionProgress.total"
+              >
+                <div
+                  class="ui-progress-fill h-full transition-[width]"
+                  :style="{ width: compactionPercent }"
+                />
+              </div>
+            </div>
             <p v-if="tokenSpeedLabel" class="ui-text-subtle" title="Estimated output speed">
               {{ tokenSpeedLabel }}
             </p>

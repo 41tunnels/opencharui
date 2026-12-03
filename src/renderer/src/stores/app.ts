@@ -39,6 +39,9 @@ export const useAppStore = defineStore('app', () => {
    * composer's "compressing…" line — the pass runs while the user types,
    * so nothing else in the UI would show that the model is busy. */
   const compactingChatId = ref<string | null>(null)
+  /** How far the running pass has got: messages folded of those it set
+   * out to fold. A long backlog goes in several chunks. */
+  const compactionProgress = ref<{ chatId: string; done: number; total: number } | null>(null)
   const error = ref<string | null>(null)
   const uiState = ref<AppUiState>({ ...DEFAULT_UI_STATE })
 
@@ -289,6 +292,7 @@ export const useAppStore = defineStore('app', () => {
     thinkingText,
     isGenerating,
     compactingChatId,
+    compactionProgress,
     error,
     uiState,
     refreshCharacters,

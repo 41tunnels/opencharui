@@ -477,6 +477,9 @@ const onTitleBlur = () => {
       :thinking-text="store.thinkingText"
       :is-generating="store.isGenerating"
       :is-compacting="store.compactingChatId === store.activeChat.id"
+      :compaction-progress="
+        store.compactionProgress?.chatId === store.activeChat.id ? store.compactionProgress : null
+      "
       :summary="store.activeChat.summary"
       :summarized-through="store.activeChat.summarizedThrough"
       :error="store.error"

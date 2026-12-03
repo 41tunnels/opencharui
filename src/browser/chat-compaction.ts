@@ -134,7 +134,9 @@ const foldInChunks = async (options: {
   let storedThrough = options.storedThrough
   let remaining = options.fold
   let folded = 0
-  emit('chat:compacting', { chatId, active: true })
+  const total = remaining.length
+  const progress = () => emit('chat:compacting', { chatId, active: true, done: folded, total })
+  progress()
 
   while (remaining.length > 0) {
     const instruction = buildSummaryInstruction(settings.compactionPrompt, summary)
@@ -200,6 +202,7 @@ const foldInChunks = async (options: {
     storedThrough = through
     folded += chunk.length
     remaining = remaining.slice(take)
+    progress()
     if (remaining.length > 0) {
       console.log(`[chat] folded ${chunk.length} messages; ${remaining.length} more to go`)
       if (yieldRequested.has(chatId)) break
@@ -221,6 +224,17 @@ export const compactChatIfDue = (chatId: string): Promise<CompactionResult | nul
   return inFlight.get(chatId) ?? runExclusive(chatId, () => runCompaction(chatId))
 }
 
+/**
+ * Folds everything but the most recent turns into the existing summary
+ * now, without waiting for a whole block — backs "Compress now" in chat
+ * settings. Unlike `rebuildChatSummary` it builds on the summary already
+ * there, so it only reads the turns not yet covered. Runs after any pass
+ * already in flight, and throws: the user asked and is waiting.
+ */
+export const compactChatNow = (chatId: string): Promise<CompactionResult | null> => {
+  return runExclusive(chatId, () => runCompaction(chatId, { manual: true }))
+}
+
 /** Resolves once no compaction is in flight for `chatId`. Never starts
  * one — the typing trigger owns that decision. */
 export const awaitCompaction = async (chatId: string): Promise<void> => {
@@ -230,7 +244,11 @@ export const awaitCompaction = async (chatId: string): Promise<void> => {
   await running
 }
 
-const runCompaction = async (chatId: string): Promise<CompactionResult | null> => {
+const runCompaction = async (
+  chatId: string,
+  options: { manual?: boolean } = {}
+): Promise<CompactionResult | null> => {
+  const manual = options.manual ?? false
   try {
     const chat = await getChat(chatId)
     if (!chat) throw new Error('Chat not found')
@@ -251,7 +269,8 @@ const runCompaction = async (chatId: string): Promise<CompactionResult | null> =
     const plan = planCompaction({
       messages: history,
       summarizedThrough: chat.summarizedThrough,
-      interval: settings.compactionInterval,
+      // A manual pass folds whatever there is; only the kept turns wait.
+      interval: manual ? 1 : settings.compactionInterval,
       keepRecent: settings.compactionKeepRecent,
       historyWindow: resolveChatContextWindowSize(chat)
     })
@@ -293,6 +312,12 @@ const runCompaction = async (chatId: string): Promise<CompactionResult | null> =
       summaryChars: result.summary.length
     }
   } catch (err) {
+    if (manual) {
+      if (err instanceof ChatChangedError) {
+        throw new Error('The chat changed while it was being compressed. Try again.')
+      }
+      throw err
+    }
     console.warn('[chat] compaction skipped:', err)
     return null
   }

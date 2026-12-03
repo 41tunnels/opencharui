@@ -26,6 +26,9 @@ const summary = ref('')
 const summaryBusy = ref(false)
 const summaryNotice = ref<string | null>(null)
 const summaryError = ref<string | null>(null)
+/** The summary as last loaded, so a pass landing in the background can
+ * refresh the box without clobbering edits the user has not saved. */
+const loadedSummary = ref('')
 
 const chatId = computed(() => route.params.id as string)
 const chat = computed(() => (store.activeChat?.id === chatId.value ? store.activeChat : null))
@@ -56,6 +59,7 @@ const loadChatSettings = async () => {
     keepAliveMinutes.value =
       current.keepAliveMinutes !== undefined ? String(current.keepAliveMinutes) : ''
     summary.value = current.summary ?? ''
+    loadedSummary.value = summary.value
     summaryNotice.value = null
     summaryError.value = null
   } catch (err) {
@@ -76,6 +80,28 @@ const summarizedCount = computed(() => {
   return index === -1 ? 0 : index + 1
 })
 
+/** A pass for this chat is running — typed, manual or rebuild. */
+const compacting = computed(() => store.compactingChatId === chatId.value)
+const progress = computed(() =>
+  store.compactionProgress?.chatId === chatId.value ? store.compactionProgress : null
+)
+const progressPercent = computed(() =>
+  progress.value && progress.value.total > 0
+    ? Math.round((progress.value.done / progress.value.total) * 100)
+    : 0
+)
+
+// Each chunk of a pass saves the summary; follow it while it grows, unless
+// the box holds edits that have not been saved yet.
+watch(
+  () => [chat.value?.summary, chat.value?.summarizedThrough],
+  () => {
+    if (summaryBusy.value || summary.value !== loadedSummary.value) return
+    summary.value = chat.value?.summary ?? ''
+    loadedSummary.value = summary.value
+  }
+)
+
 const runSummaryAction = async (action: () => Promise<string | null>): Promise<void> => {
   summaryBusy.value = true
   summaryError.value = null
@@ -84,6 +110,7 @@ const runSummaryAction = async (action: () => Promise<string | null>): Promise<v
     summaryNotice.value = await action()
     const refreshed = await window.api.chats.get(chatId.value)
     summary.value = refreshed.summary ?? ''
+    loadedSummary.value = summary.value
     if (store.activeChat?.id === refreshed.id) store.activeChat = refreshed
   } catch (err) {
     summaryError.value = err instanceof Error ? err.message : 'Summary action failed'
@@ -98,6 +125,14 @@ const rebuildSummary = () =>
     return result
       ? `Folded ${result.folded} messages, keeping the last ${result.keptVerbatim} verbatim.`
       : 'This chat is still short enough to send in full — nothing to summarise yet.'
+  })
+
+const compressNow = () =>
+  runSummaryAction(async () => {
+    const result = await window.api.chat.compactNow(chatId.value)
+    return result
+      ? `Folded ${result.folded} more messages into the story so far, keeping the last ${result.keptVerbatim} verbatim.`
+      : 'Nothing new to compress — only the most recent turns are left, and those stay verbatim.'
   })
 
 const clearSummary = () =>
@@ -295,10 +330,33 @@ const save = async () => {
             verbatim, is set under History compression in Settings. Nothing is deleted — clearing
             this sends the whole history again.
           </p>
+          <div v-if="compacting" class="mb-2" aria-live="polite">
+            <div class="mb-1 flex items-center justify-between gap-2 text-xs ui-text-subtle">
+              <span class="animate-pulse">Compressing…</span>
+              <span v-if="progress" class="ui-mono-sm tabular-nums">
+                {{ progress.done }} / {{ progress.total }} messages folded
+              </span>
+            </div>
+            <div
+              class="ui-progress-track h-1 w-full overflow-hidden rounded-full"
+              role="progressbar"
+              aria-label="History compression"
+              :aria-valuenow="progress?.done ?? 0"
+              :aria-valuemax="progress?.total ?? 0"
+            >
+              <div
+                class="ui-progress-fill h-full transition-[width] duration-300"
+                :style="{ width: `${progressPercent}%` }"
+              />
+            </div>
+            <p class="mt-1 text-xs ui-text-subtle">
+              Long histories go in several chunks; the notes below update after each one.
+            </p>
+          </div>
           <textarea
             v-model="summary"
             rows="8"
-            :disabled="summaryBusy"
+            :disabled="summaryBusy || compacting"
             placeholder="No summary yet. One is written automatically as the chat grows, or you can build it now."
             class="ui-input w-full resize-y font-mono text-xs"
           />
@@ -306,15 +364,25 @@ const save = async () => {
             <button
               type="button"
               class="ui-btn-ghost px-3 py-1.5 text-sm disabled:opacity-50"
-              :disabled="summaryBusy"
-              @click="rebuildSummary"
+              :disabled="summaryBusy || compacting"
+              title="Fold everything but the most recent turns into the notes now, without waiting for a whole block"
+              @click="compressNow"
             >
-              {{ summaryBusy ? 'Working…' : 'Rebuild from history' }}
+              {{ summaryBusy || compacting ? 'Working…' : 'Compress now' }}
             </button>
             <button
               type="button"
               class="ui-btn-ghost px-3 py-1.5 text-sm disabled:opacity-50"
-              :disabled="summaryBusy || !summarizedCount"
+              :disabled="summaryBusy || compacting"
+              title="Throw the notes away and write them again from the whole history"
+              @click="rebuildSummary"
+            >
+              Rebuild from history
+            </button>
+            <button
+              type="button"
+              class="ui-btn-ghost px-3 py-1.5 text-sm disabled:opacity-50"
+              :disabled="summaryBusy || compacting || !summarizedCount"
               @click="saveSummaryEdits"
             >
               Save edits
@@ -322,7 +390,7 @@ const save = async () => {
             <button
               type="button"
               class="ui-btn-ghost px-3 py-1.5 text-sm disabled:opacity-50"
-              :disabled="summaryBusy || !summarizedCount"
+              :disabled="summaryBusy || compacting || !summarizedCount"
               @click="clearSummary"
             >
               Clear

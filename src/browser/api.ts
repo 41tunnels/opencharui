@@ -305,6 +305,10 @@ export const createBrowserApi = (): OpenCharUiApi => {
         const result = await compaction.rebuildChatSummary(chatId)
         return result ? { folded: result.folded, keptVerbatim: result.keptVerbatim } : null
       },
+      compactNow: async (chatId: string) => {
+        const result = await compaction.compactChatNow(chatId)
+        return result ? { folded: result.folded, keptVerbatim: result.keptVerbatim } : null
+      },
       clearSummary: (chatId: string) => compaction.clearChatSummary(chatId),
       saveSummary: (chatId: string, summary: string, summarizedThrough: string) =>
         chats.saveChatSummary(chatId, summary, summarizedThrough),

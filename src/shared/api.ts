@@ -123,6 +123,10 @@ export interface OpenCharUiApi {
     /** Rebuild the rolling summary from the whole history. Resolves null
      * when the chat is too short to be worth compacting. */
     rebuildSummary(chatId: string): Promise<{ folded: number; keptVerbatim: number } | null>
+    /** Fold everything but the most recent turns into the existing summary
+     * right now, without waiting for a whole block to pile up. Resolves
+     * null when there is nothing to fold. */
+    compactNow(chatId: string): Promise<{ folded: number; keptVerbatim: number } | null>
     /** Drop the summary; the chat goes back to sending history verbatim. */
     clearSummary(chatId: string): Promise<void>
     saveSummary(chatId: string, summary: string, summarizedThrough: string): Promise<void>
@@ -132,6 +136,8 @@ export interface OpenCharUiApi {
     onDone(callback: (event: { chatId: string; messageId: string }) => void): () => void
     onError(callback: (event: { chatId: string; error: string }) => void): () => void
     onCancelled(callback: (event: { chatId: string }) => void): () => void
-    onCompacting(callback: (event: { chatId: string; active: boolean }) => void): () => void
+    onCompacting(
+      callback: (event: { chatId: string; active: boolean; done?: number; total?: number }) => void
+    ): () => void
   }
 }
