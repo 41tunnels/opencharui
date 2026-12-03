@@ -23,13 +23,16 @@ const { asset: amalloAsset, pageUrl: amalloPageUrl } = useAmalloDownload()
 
 const isDev = import.meta.env.DEV
 const showProductionSetup = computed(() => !isDev || props.previewProduction)
-const PRODUCTION_APP_URL = 'https://41tunnels.github.io/opencharui'
-const PRODUCTION_OLLAMA_ORIGIN = 'https://41tunnels.github.io'
+// Whatever address the app was opened from: the hosted site, a self-hosted
+// Docker image, or a LAN dev server. A hardcoded address sent everyone to
+// allow the old GitHub Pages origin, which left their own one blocked.
+const APP_ORIGIN = window.location.origin
+const APP_URL = `${APP_ORIGIN}${window.location.pathname.replace(/\/$/, '')}`
 const macCopied = ref<'temporary' | 'permanent' | null>(null)
 
-const macTemporaryCommand = `launchctl setenv OLLAMA_ORIGINS "${PRODUCTION_OLLAMA_ORIGIN}" && osascript -e 'quit app "Ollama"' 2>/dev/null; sleep 1; open -a Ollama`
+const macTemporaryCommand = `launchctl setenv OLLAMA_ORIGINS "${APP_ORIGIN}" && osascript -e 'quit app "Ollama"' 2>/dev/null; sleep 1; open -a Ollama`
 
-const macPermanentScript = `ORIGIN="${PRODUCTION_OLLAMA_ORIGIN}"
+const macPermanentScript = `ORIGIN="${APP_ORIGIN}"
 PLIST="$HOME/Library/LaunchAgents/com.opencharui.ollama-origins.plist"
 
 mkdir -p "$HOME/Library/LaunchAgents"
@@ -187,12 +190,9 @@ const openSettings = () => {
             <p class="ui-text-strong text-[17px] font-semibold">Allow this site to reach Ollama</p>
             <p class="mt-1 text-sm ui-text-muted">
               OpenCharUI runs in your browser at
-              <a
-                :href="PRODUCTION_APP_URL"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="ui-text-accent"
-                >{{ PRODUCTION_APP_URL }}</a
+              <a :href="APP_URL" target="_blank" rel="noopener noreferrer" class="ui-text-accent">{{
+                APP_URL
+              }}</a
               >. Ollama runs on your machine, so you must allow that origin to call your local
               Ollama API.
             </p>
@@ -201,11 +201,10 @@ const openSettings = () => {
               <code class="ui-mono-sm ui-text-strong">OLLAMA_ORIGINS</code>
               with this value:
             </p>
-            <code class="ui-code mt-2 block px-4 py-3">{{ PRODUCTION_OLLAMA_ORIGIN }}</code>
+            <code class="ui-code mt-2 block px-4 py-3">{{ APP_ORIGIN }}</code>
             <p class="mt-2 text-xs ui-text-subtle">
-              Use the site origin above (not the
-              <code class="ui-mono-sm ui-text-strong">/web</code>
-              path). For local testing only, you can use
+              Use it exactly as shown: scheme and host only, with no path or trailing slash. For
+              local testing only, you can use
               <code class="ui-mono-sm ui-text-strong">*</code>
               instead.
             </p>
@@ -259,7 +258,7 @@ const openSettings = () => {
                     Click <span class="ui-mono-sm ui-text-strong">New…</span>, set name to
                     <code class="ui-mono-sm ui-text-strong">OLLAMA_ORIGINS</code>
                     and value to
-                    <code class="ui-mono-sm ui-text-strong">{{ PRODUCTION_OLLAMA_ORIGIN }}</code
+                    <code class="ui-mono-sm ui-text-strong">{{ APP_ORIGIN }}</code
                     >.
                   </li>
                   <li>Click OK, then start Ollama again from the Start menu.</li>
@@ -267,7 +266,7 @@ const openSettings = () => {
                 <p class="mt-2 text-xs ui-text-subtle">
                   Or run in an Administrator terminal:
                   <code class="ui-mono-sm ui-text-strong"
-                    >setx OLLAMA_ORIGINS "{{ PRODUCTION_OLLAMA_ORIGIN }}" /M</code
+                    >setx OLLAMA_ORIGINS "{{ APP_ORIGIN }}" /M</code
                   >
                   then restart Ollama.
                 </p>
