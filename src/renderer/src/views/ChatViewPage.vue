@@ -11,6 +11,40 @@ const route = useRoute()
 const router = useRouter()
 const store = useAppStore()
 
+// --- reply suggestions -------------------------------------------------------
+const chatViewRef = ref<InstanceType<typeof ChatView> | null>(null)
+/** Chat a suggestion is being drafted for, or null. */
+const suggestingChatId = ref<string | null>(null)
+
+const suggestReply = async () => {
+  const chatId = store.activeChat?.id
+  if (!chatId || store.isGenerating) return
+  suggestingChatId.value = chatId
+  store.error = null
+  try {
+    const text = await window.api.chat.suggestReply(chatId)
+    // Cancelled, or the user moved to another chat meanwhile: drop it.
+    if (text && suggestingChatId.value === chatId && store.activeChat?.id === chatId) {
+      chatViewRef.value?.fillSuggestion(text)
+    }
+  } catch (err) {
+    if (suggestingChatId.value === chatId) {
+      store.error = err instanceof Error ? err.message : 'Could not suggest a reply'
+    }
+  } finally {
+    if (suggestingChatId.value === chatId) suggestingChatId.value = null
+  }
+}
+
+const cancelSuggestion = () => {
+  const chatId = suggestingChatId.value
+  if (!chatId) return
+  suggestingChatId.value = null
+  void window.api.chat.cancelSuggestion(chatId)
+}
+
+watch(() => route.params.id, cancelSuggestion)
+
 const rawMode = ref(false)
 const rawJson = ref('')
 const saveError = ref<string | null>(null)
@@ -464,6 +498,7 @@ const onTitleBlur = () => {
 
     <ChatView
       v-else
+      ref="chatViewRef"
       :chat-id="store.activeChat.id"
       :messages="store.activeChat.messages"
       :character="store.activeChat.character"
@@ -480,6 +515,7 @@ const onTitleBlur = () => {
       :compaction-progress="
         store.compactionProgress?.chatId === store.activeChat.id ? store.compactionProgress : null
       "
+      :is-suggesting="suggestingChatId === store.activeChat.id"
       :summary="store.activeChat.summary"
       :summarized-through="store.activeChat.summarizedThrough"
       :error="store.error"
@@ -493,6 +529,8 @@ const onTitleBlur = () => {
       @edit-user-save="editLastUserMessage"
       @edit-assistant-save="editAssistantMessage"
       @delete-message="deleteMessage"
+      @suggest="suggestReply"
+      @cancel-suggest="cancelSuggestion"
     />
   </div>
 </template>

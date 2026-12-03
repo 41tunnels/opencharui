@@ -11,6 +11,7 @@ import * as ollama from './llm/ollama'
 import type { OllamaProbeResult } from './llm/ollama'
 import * as chatGen from './chat-generation'
 import * as compaction from './chat-compaction'
+import * as replySuggestion from './reply-suggestion'
 import * as deviceSync from './sync/engine'
 import { emit, subscribe } from './events'
 import { listChatsForCharacter, listChatsForPersona } from './db/chats'
@@ -238,6 +239,8 @@ export const createBrowserApi = (): OpenCharUiApi => {
     },
     chat: {
       send: async (chatId: string, content: string) => {
+        // The reply needs the model; a draft nobody is waiting for does not.
+        replySuggestion.cancelReplySuggestion(chatId)
         try {
           const result = await chatGen.sendUserMessage(chatId, content, streamCallbacks(chatId))
           emit('chat:done', { chatId, messageId: result.messageId })
@@ -297,6 +300,8 @@ export const createBrowserApi = (): OpenCharUiApi => {
       },
       editAssistantMessage: (chatId: string, messageId: string, content: string) =>
         chatGen.editAssistantMessage(chatId, messageId, content),
+      suggestReply: (chatId: string) => replySuggestion.suggestReply(chatId),
+      cancelSuggestion: async (chatId: string) => replySuggestion.cancelReplySuggestion(chatId),
       compactIfDue: async (chatId: string) => {
         const result = await compaction.compactChatIfDue(chatId)
         return result ? { folded: result.folded, keptVerbatim: result.keptVerbatim } : null

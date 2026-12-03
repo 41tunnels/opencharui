@@ -26,6 +26,8 @@ const props = defineProps<{
   /** A history compaction pass is running for this chat. */
   isCompacting: boolean
   compactionProgress?: { done: number; total: number } | null
+  /** A reply suggestion is being drafted for this chat. */
+  isSuggesting?: boolean
   summary?: string
   summarizedThrough?: string
   error: string | null
@@ -42,9 +44,47 @@ const emit = defineEmits<{
   editUserSave: [content: string]
   editAssistantSave: [messageId: string, content: string]
   deleteMessage: [messageId: string]
+  suggest: []
+  cancelSuggest: []
 }>()
 
 const input = ref('')
+const composerEl = ref<HTMLTextAreaElement | null>(null)
+
+// "Suggest" drafts the user's next message. It is offered only on an empty
+// composer — once the user has started writing, the draft is theirs — and
+// only once the character has said something to answer.
+const canSuggest = computed(
+  () =>
+    !input.value.trim() &&
+    !props.isGenerating &&
+    props.messages.some((message) => message.role === 'assistant')
+)
+
+// Typing while a suggestion is on its way means the user no longer wants it.
+watch(input, (draft) => {
+  if (draft.trim() && props.isSuggesting) emit('cancelSuggest')
+})
+
+const onSuggestClick = () => {
+  if (props.isSuggesting) emit('cancelSuggest')
+  else emit('suggest')
+}
+
+defineExpose({
+  /** Puts a suggestion in the composer, unless the user has started typing
+   * in the meantime. Never sends. */
+  fillSuggestion: (text: string) => {
+    if (input.value.trim()) return
+    input.value = text
+    void nextTick(() => {
+      const el = composerEl.value
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(el.value.length, el.value.length)
+    })
+  }
+})
 const scrollRef = ref<HTMLElement | null>(null)
 const editTextareaEl = ref<HTMLTextAreaElement | null>(null)
 const editingMessageId = ref<string | null>(null)
@@ -788,13 +828,45 @@ const requestDelete = (message: Message) => {
 
     <div class="shrink-0 border-t border-hairline px-3 py-3 md:px-6 md:py-4">
       <div class="mx-auto flex max-w-3xl flex-col items-stretch gap-2 md:flex-row">
-        <div class="flex min-h-0 min-w-0 flex-1 self-stretch">
+        <div class="relative flex min-h-0 min-w-0 flex-1 self-stretch">
           <textarea
+            ref="composerEl"
             v-model="input"
             class="ui-input h-full max-h-48 min-h-[44px] w-full resize-none overflow-y-auto px-4 py-3 text-sm"
+            :class="{ 'pr-32': canSuggest || isSuggesting }"
             :placeholder="characterName ? `Message ${characterName}...` : 'Type a message...'"
             @keydown="onKeydown"
           />
+          <button
+            v-if="canSuggest || isSuggesting"
+            type="button"
+            class="ui-btn-ghost absolute bottom-[7px] right-2 flex h-[30px] items-center gap-1.5 px-2.5 text-xs"
+            :class="{ 'animate-pulse': isSuggesting }"
+            :title="
+              isSuggesting
+                ? 'Cancel the suggestion'
+                : 'Draft your next message from the conversation so far. It is not sent.'
+            "
+            :aria-label="isSuggesting ? 'Cancel suggestion' : 'Suggest my next message'"
+            @click="onSuggestClick"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              class="h-4 w-4"
+              aria-hidden="true"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M12 3v3m0 12v3M3 12h3m12 0h3M6.3 6.3l2.1 2.1m7.2 7.2 2.1 2.1m0-11.4-2.1 2.1m-7.2 7.2-2.1 2.1"
+              />
+            </svg>
+            {{ isSuggesting ? 'Suggesting…' : 'Suggest' }}
+          </button>
         </div>
         <div
           class="flex shrink-0 flex-row items-center justify-between gap-2 md:flex-col md:items-end md:justify-between md:gap-1.5 md:self-stretch"

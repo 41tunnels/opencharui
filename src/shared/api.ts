@@ -114,6 +114,11 @@ export interface OpenCharUiApi {
     /** Edits one of the latest assistant replies (see message-editing.ts). */
     editAssistantMessage(chatId: string, messageId: string, content: string): Promise<Message>
     deleteMessage(chatId: string, messageId: string): Promise<void>
+    /** Draft the user's next message from the chat so far. Nothing is
+     * saved or sent; resolves null if cancelled or nothing usable came
+     * back. */
+    suggestReply(chatId: string): Promise<string | null>
+    cancelSuggestion(chatId: string): Promise<void>
     /** Fold older turns into the chat's summary if enough have accrued
      * since the last pass. Called while the user types, so the cost lands
      * in dead time rather than in front of the reply; resolves null when
