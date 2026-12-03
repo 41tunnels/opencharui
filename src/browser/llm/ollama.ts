@@ -484,7 +484,10 @@ const postChat = async (body: object, signal?: AbortSignal): Promise<Response> =
  * watching, and Stop must not be answered by cancelling background work
  * instead (nor background work by cancelling the reply).
  */
-export const complete = async (params: ChatParams, signal?: AbortSignal): Promise<string> => {
+export const complete = async (
+  params: ChatParams,
+  signal?: AbortSignal
+): Promise<{ content: string; truncated: boolean }> => {
   const res = await postChat(
     {
       model: params.modelId,
@@ -499,8 +502,11 @@ export const complete = async (params: ChatParams, signal?: AbortSignal): Promis
     },
     signal
   )
-  const data = (await res.json()) as { message?: { content?: string } }
-  return data.message?.content?.trim() ?? ''
+  const data = (await res.json()) as { message?: { content?: string }; done_reason?: string }
+  // `length` means num_predict ran out mid-answer. Callers need to know:
+  // a summary cut off there silently loses its last (usually most recent)
+  // notes, and the next pass carries the loss forward.
+  return { content: data.message?.content?.trim() ?? '', truncated: data.done_reason === 'length' }
 }
 
 export interface ChatStreamCallbacks {

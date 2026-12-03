@@ -9,6 +9,7 @@ import {
   DEFAULT_COMPACTION_KEEP_RECENT,
   DEFAULT_COMPACTION_PROMPT,
   buildSummaryInstruction,
+  effectiveCompactionLimits,
   planCompaction,
   renderFoldedTranscript
 } from '@shared/compaction'
@@ -90,6 +91,47 @@ describe('planCompaction', () => {
     const result = planCompaction({ messages: history(30), interval: X, keepRecent: 0 })
     expect(result!.fold).toHaveLength(30)
     expect(result!.keeping).toBe(0)
+  })
+})
+
+describe('compaction against the history window', () => {
+  // The prompt carries only the last `historyWindow` uncompacted messages.
+  // Anything older that the summary does not cover yet is sent nowhere.
+  const W = 20
+
+  it('caps the block so uncompacted history always fits the window', () => {
+    const limits = effectiveCompactionLimits(X, Y, W)
+    expect(limits.keepRecent + limits.interval - 1).toBeLessThanOrEqual(W)
+    expect(limits).toEqual({ interval: 10, keepRecent: 10 })
+  })
+
+  it('halves keep-recent when it would fill the whole window', () => {
+    expect(effectiveCompactionLimits(X, 10, 10)).toEqual({ interval: 5, keepRecent: 5 })
+    expect(effectiveCompactionLimits(X, 50, 4)).toEqual({ interval: 2, keepRecent: 2 })
+  })
+
+  it('leaves the settings alone when the window is large enough', () => {
+    expect(effectiveCompactionLimits(X, Y, 200)).toEqual({ interval: X, keepRecent: Y })
+  })
+
+  it('never lets a turn fall between the summary and the window as a chat grows', () => {
+    // Simulates a chat compacting on every typing pause: after each new
+    // message, every turn is either summarised or inside the window.
+    const all = history(300)
+    let through: string | undefined
+    for (let n = 1; n <= all.length; n++) {
+      const messages = all.slice(0, n)
+      const result = planCompaction({
+        messages,
+        summarizedThrough: through,
+        interval: X,
+        keepRecent: Y,
+        historyWindow: W
+      })
+      if (result) through = result.through
+      const covered = through ? messages.findIndex((m) => m.id === through) + 1 : 0
+      expect(n - covered).toBeLessThanOrEqual(W)
+    }
   })
 })
 

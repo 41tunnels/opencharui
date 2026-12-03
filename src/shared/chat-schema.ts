@@ -126,12 +126,24 @@ export const normalizeSavedMessages = (messages: Message[], chatId: string): Mes
 /** Assign fresh ids for importing a chat JSON export. */
 export const prepareChatImport = (data: ChatSaveInput): ChatSaveInput => {
   const chatId = crypto.randomUUID()
+  const ids = new Map(data.messages.map((message) => [message.id, crypto.randomUUID()]))
+  // The summary pointer names a message id, so it has to follow the
+  // remapping — otherwise the imported chat's summary points at nothing.
+  const summarizedThrough = data.summarizedThrough && ids.get(data.summarizedThrough)
+  const { summary: _s, summarizedThrough: _t, summarizedAt: _a, ...rest } = data
   return {
-    ...data,
+    ...rest,
+    ...(summarizedThrough && data.summary
+      ? {
+          summary: data.summary,
+          summarizedThrough,
+          ...(data.summarizedAt !== undefined ? { summarizedAt: data.summarizedAt } : {})
+        }
+      : {}),
     id: chatId,
     messages: data.messages.map((message) => ({
       ...message,
-      id: crypto.randomUUID(),
+      id: ids.get(message.id)!,
       chatId
     }))
   }

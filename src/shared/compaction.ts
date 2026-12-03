@@ -63,6 +63,38 @@ export interface CompactionInput {
   interval: number
   /** Never fold the last this-many messages. */
   keepRecent: number
+  /** How many history messages the prompt carries verbatim (the chat's
+   * context window). Uncompacted history beyond it is in neither the
+   * summary nor the prompt, so the plan is tightened to never let it get
+   * that far — see `effectiveCompactionLimits`. */
+  historyWindow?: number
+}
+
+/**
+ * The interval and keep-recent actually applied, given the chat's history
+ * window.
+ *
+ * The prompt sends only the last `historyWindow` messages after the
+ * summary. Left alone, the defaults (fold at 30 + 10 = 40 uncompacted)
+ * against the default window of 20 meant that up to 19 turns at a time
+ * were neither summarised nor sent — the model simply never saw them, and
+ * the "story so far" lagged far behind the conversation. Uncompacted
+ * history peaks at `keepRecent + interval - 1`, so capping the interval at
+ * `historyWindow - keepRecent` keeps every turn in one or the other.
+ */
+export const effectiveCompactionLimits = (
+  interval: number,
+  keepRecent: number,
+  historyWindow?: number
+): { interval: number; keepRecent: number } => {
+  const keep = Math.max(0, keepRecent)
+  if (historyWindow === undefined || !Number.isFinite(historyWindow) || historyWindow < 1) {
+    return { interval, keepRecent: keep }
+  }
+  // Keeping as many as the window holds would force a rewrite every turn;
+  // halve it instead so the summary still moves in blocks.
+  const keepEff = keep < historyWindow ? keep : Math.floor(historyWindow / 2)
+  return { interval: Math.min(interval, historyWindow - keepEff), keepRecent: keepEff }
 }
 
 export interface CompactionPlan {
@@ -83,7 +115,12 @@ export interface CompactionPlan {
  * message 130, which folds 91–120 into the summary written before.
  */
 export const planCompaction = (input: CompactionInput): CompactionPlan | null => {
-  const { messages, summarizedThrough, interval, keepRecent } = input
+  const { messages, summarizedThrough } = input
+  const { interval, keepRecent } = effectiveCompactionLimits(
+    input.interval,
+    input.keepRecent,
+    input.historyWindow
+  )
   if (interval < 1) return null
 
   const startIndex = summarizedThrough

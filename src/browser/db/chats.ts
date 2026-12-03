@@ -31,7 +31,9 @@ export const listChats = async (): Promise<ChatSummary[]> => {
 
   for (const chat of chats) {
     const character = await getCharacter(chat.characterId)
-    const persona = chat.personaId ? await getPersona(chat.personaId) : await resolvePersonaForChat()
+    const persona = chat.personaId
+      ? await getPersona(chat.personaId)
+      : await resolvePersonaForChat()
     const lastMessageAt = await resolveLastMessageAt(chat)
     summaries.push({
       ...chat,
@@ -132,9 +134,7 @@ export const applySyncedChat = async (save: ChatSaveInput, updatedAt: number): P
     // Rebuilding this record without it means every sync silently drops
     // the compaction and the chat starts sending its full history again.
     ...(save.summary !== undefined ? { summary: save.summary } : {}),
-    ...(save.summarizedThrough !== undefined
-      ? { summarizedThrough: save.summarizedThrough }
-      : {}),
+    ...(save.summarizedThrough !== undefined ? { summarizedThrough: save.summarizedThrough } : {}),
     ...(save.summarizedAt !== undefined ? { summarizedAt: save.summarizedAt } : {})
   }
   await putSilent('chats', chat)
@@ -152,7 +152,11 @@ export const renameChat = async (id: string, title: string): Promise<void> => {
   await put('chats', { ...chat, title, updatedAt: Date.now() })
 }
 
-export const setChatModel = async (id: string, modelId: string, provider: 'ollama'): Promise<void> => {
+export const setChatModel = async (
+  id: string,
+  modelId: string,
+  provider: 'ollama'
+): Promise<void> => {
   const chat = await get<Chat>('chats', id)
   if (!chat) throw new Error('Chat not found')
   await put('chats', { ...chat, modelId, provider, updatedAt: Date.now() })
@@ -275,7 +279,12 @@ const collapseAssistantVariations = async (chatId: string): Promise<void> => {
     if (message.role !== 'assistant' || (message.variations?.length ?? 1) <= 1) continue
     const variations = message.variations!
     const active = variations[message.activeVariationIndex ?? 0] ?? message.content
-    await put('messages', { ...message, content: active, variations: [active], activeVariationIndex: 0 })
+    await put('messages', {
+      ...message,
+      content: active,
+      variations: [active],
+      activeVariationIndex: 0
+    })
   }
 }
 
@@ -343,6 +352,59 @@ export const setActiveVariation = async (messageId: string, index: number): Prom
   return updated
 }
 
+/** The summary fields worth keeping from a saved chat: only a summary
+ * whose pointer names one of the chat's own messages. A pointer to a
+ * message that is not there covers nothing knowable. */
+const summaryFields = (data: {
+  summary?: string
+  summarizedThrough?: string
+  summarizedAt?: number
+  messages: Message[]
+}): Pick<Chat, 'summary' | 'summarizedThrough' | 'summarizedAt'> => {
+  const summary = data.summary?.trim()
+  const through = data.summarizedThrough
+  if (!summary || !through || !data.messages.some((m) => m.id === through)) return {}
+  return {
+    summary,
+    summarizedThrough: through,
+    ...(data.summarizedAt !== undefined ? { summarizedAt: data.summarizedAt } : {})
+  }
+}
+
+/**
+ * Keeps the summary pointer valid when messages are deleted. The pointer
+ * names the last message the summary covers; deleting that message used to
+ * leave it dangling, and a dangling pointer makes the prompt send the
+ * summary *and* the turns it already covers, then makes the next pass fold
+ * the whole history in again. Moving it to the nearest earlier surviving
+ * message keeps the boundary where it was.
+ */
+const repairSummaryPointer = async (
+  chatId: string,
+  before: Message[],
+  removedIds: Set<string>
+): Promise<void> => {
+  const chat = await get<Chat>('chats', chatId)
+  const through = chat?.summarizedThrough
+  if (!chat || !through || !removedIds.has(through)) return
+
+  const index = before.findIndex((m) => m.id === through)
+  const replacement = before
+    .slice(0, Math.max(0, index))
+    .reverse()
+    .find((m) => !removedIds.has(m.id))
+
+  const updated: Chat = { ...chat, updatedAt: Date.now() }
+  if (replacement) {
+    updated.summarizedThrough = replacement.id
+  } else {
+    delete updated.summary
+    delete updated.summarizedThrough
+    delete updated.summarizedAt
+  }
+  await put('chats', updated)
+}
+
 export const getMessages = async (chatId: string): Promise<Message[]> => {
   const messages = await getAllByIndex<Message>('messages', 'byChatId', chatId)
   return messages.sort((a, b) => a.createdAt - b.createdAt)
@@ -357,11 +419,16 @@ export const deleteChatMessage = async (chatId: string, messageId: string): Prom
   if (!message) throw new Error('Message not found')
   if (message.chatId !== chatId) throw new Error('Message does not belong to this chat')
 
+  const before = await getMessages(chatId)
   await deleteMessage(messageId)
+  await repairSummaryPointer(chatId, before, new Set([messageId]))
   await touchChat(chatId)
 }
 
-export const updateMessageContent = async (messageId: string, content: string): Promise<Message> => {
+export const updateMessageContent = async (
+  messageId: string,
+  content: string
+): Promise<Message> => {
   const existing = await getMessage(messageId)
   if (!existing) throw new Error('Message not found')
   if (existing.role !== 'user') throw new Error('Only user messages can be edited')
@@ -398,9 +465,12 @@ export const deleteMessagesAfter = async (chatId: string, messageId: string): Pr
   const index = messages.findIndex((message) => message.id === messageId)
   if (index === -1) throw new Error('Message not found')
 
+  const removed = new Set<string>()
   for (let i = messages.length - 1; i > index; i -= 1) {
     await deleteMessage(messages[i].id)
+    removed.add(messages[i].id)
   }
+  await repairSummaryPointer(chatId, messages, removed)
 }
 
 export const listChatsForCharacter = async (characterId: string): Promise<Chat[]> => {
@@ -425,6 +495,9 @@ export const saveChat = async (data: {
   maxTokens?: number
   contextWindowSize?: number
   keepAliveMinutes?: number
+  summary?: string
+  summarizedThrough?: string
+  summarizedAt?: number
   messages: Message[]
 }): Promise<ChatWithMessages> => {
   const existing = await get<Chat>('chats', data.id)
@@ -441,7 +514,9 @@ export const saveChat = async (data: {
 
   const now = Date.now()
   const lastMessageAt =
-    data.messages.length > 0 ? Math.max(...data.messages.map((message) => message.createdAt)) : undefined
+    data.messages.length > 0
+      ? Math.max(...data.messages.map((message) => message.createdAt))
+      : undefined
   const chat: Chat = {
     id: data.id,
     characterId: data.characterId,
@@ -457,7 +532,11 @@ export const saveChat = async (data: {
     ...(data.topP !== undefined ? { topP: data.topP } : {}),
     ...(data.maxTokens !== undefined ? { maxTokens: data.maxTokens } : {}),
     ...(data.contextWindowSize !== undefined ? { contextWindowSize: data.contextWindowSize } : {}),
-    ...(data.keepAliveMinutes !== undefined ? { keepAliveMinutes: data.keepAliveMinutes } : {})
+    ...(data.keepAliveMinutes !== undefined ? { keepAliveMinutes: data.keepAliveMinutes } : {}),
+    // The raw-JSON editor round-trips the summary through here. Rebuilding
+    // the record without it wiped the "story so far" on every save, and the
+    // chat silently went back to sending only its last N turns.
+    ...summaryFields(data)
   }
   await put('chats', chat)
 
@@ -480,6 +559,9 @@ export const importChat = async (data: {
   maxTokens?: number
   contextWindowSize?: number
   keepAliveMinutes?: number
+  summary?: string
+  summarizedThrough?: string
+  summarizedAt?: number
   messages: Message[]
 }): Promise<ChatWithMessages> => {
   await ensureCharacterExists(data.characterId)
@@ -487,7 +569,9 @@ export const importChat = async (data: {
 
   const now = Date.now()
   const lastMessageAt =
-    data.messages.length > 0 ? Math.max(...data.messages.map((message) => message.createdAt)) : undefined
+    data.messages.length > 0
+      ? Math.max(...data.messages.map((message) => message.createdAt))
+      : undefined
   const chat: Chat = {
     id: data.id,
     characterId: data.characterId,
@@ -503,7 +587,11 @@ export const importChat = async (data: {
     ...(data.topP !== undefined ? { topP: data.topP } : {}),
     ...(data.maxTokens !== undefined ? { maxTokens: data.maxTokens } : {}),
     ...(data.contextWindowSize !== undefined ? { contextWindowSize: data.contextWindowSize } : {}),
-    ...(data.keepAliveMinutes !== undefined ? { keepAliveMinutes: data.keepAliveMinutes } : {})
+    ...(data.keepAliveMinutes !== undefined ? { keepAliveMinutes: data.keepAliveMinutes } : {}),
+    // The raw-JSON editor round-trips the summary through here. Rebuilding
+    // the record without it wiped the "story so far" on every save, and the
+    // chat silently went back to sending only its last N turns.
+    ...summaryFields(data)
   }
 
   await put('chats', chat)
