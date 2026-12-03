@@ -75,16 +75,6 @@ The image ships with analytics off and makes no third-party request. To send pag
 
 These are read at container start and written to `config.json`, which the app fetches on load — so they can be changed by restarting the container, with no rebuild. Only the initial page load is recorded; the app is hash-routed and the tag sets `data-exclude-hash`, so which chat or character you open is never sent.
 
-## GitHub Pages
-
-A copy is deployed to GitHub Pages at:
-
-`https://41tunnels.github.io/opencharui/`
-
-That deployment is **manual** — run the *Deploy GitHub Pages* workflow from the Actions tab, selecting the `release` branch. Pushing to `release` cuts a release and publishes the Docker image, but does not update Pages.
-
-Configure Ollama CORS for that origin when using the hosted build, e.g. `OLLAMA_ORIGINS=https://41tunnels.github.io`.
-
 ## Releases
 
 `web` uses [semantic-release](https://semantic-release.gitbook.io). Commit messages follow [Conventional Commits](https://www.conventionalcommits.org) (`feat:` → minor, `fix:` → patch, `!`/`BREAKING CHANGE` → major), and merging to `release` derives the next version, tags it, publishes GitHub release notes and pushes the Docker image. Version numbers are never bumped by hand.

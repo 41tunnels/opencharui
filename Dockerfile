@@ -11,10 +11,8 @@ COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 
 COPY . .
-# VITE_BASE is deliberately left unset: the image serves the app at the
-# container root, unlike the GitHub Pages build which lives under /web/.
-# VITE_ENABLE_UMAMI is left unset too — this image configures analytics at
-# runtime from the environment instead (see docker/40-write-config.sh).
+# Analytics are not baked into the build: the image configures them at
+# runtime from the environment (see docker/40-write-config.sh).
 RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine
