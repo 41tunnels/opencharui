@@ -97,7 +97,7 @@ Each chat has a **Settings** page (from the chat header) with:
 
 - Chat-specific **system prompt** (appended after the global Settings prompt when set)
 - **Persona** selection when more than one persona exists
-- **Context window** (message pairs) for how much chat history is sent to the model
+- **Context window** (messages, not pairs) for how much chat history is sent to the model
 - **Temperature**, **top P**, **max tokens**, and **keep model loaded** (Ollama `keep_alive`) for generation
 - Empty generation fields inherit from the linked character's defaults; empty chat system prompt uses only the global prompt
 - Empty keep-alive uses Ollama's default; `0` unloads after the reply, `-1` keeps the model loaded indefinitely

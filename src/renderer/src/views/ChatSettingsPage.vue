@@ -246,10 +246,11 @@ const save = async () => {
         </label>
 
         <label class="block">
-          <span class="ui-eyebrow mb-1.5 block">Context window (message pairs)</span>
+          <span class="ui-eyebrow mb-1.5 block">Context window (messages)</span>
           <NumberInput v-model.number="contextWindowSize" :min="4" />
           <p class="ui-mono-sm ui-text-subtle mt-1.5 block">
-            How many user/assistant message pairs are included when generating replies.
+            How many recent messages (yours and the character's, counted separately) are sent
+            word for word when generating replies. Older ones live on in the story so far.
           </p>
         </label>
 

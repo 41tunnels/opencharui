@@ -61,7 +61,7 @@ export interface Chat {
   topP?: number
   /** Maps to Ollama num_predict when set */
   maxTokens?: number
-  /** Number of user/assistant message pairs sent as history */
+  /** Number of recent user/assistant messages (not pairs) sent verbatim as history */
   contextWindowSize?: number
   /**
    * How long Ollama keeps the model loaded after a reply (maps to keep_alive).
