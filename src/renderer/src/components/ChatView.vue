@@ -565,7 +565,8 @@ const saveEdit = () => {
   const text = editDraft.value.trim()
   if (!text || !editingMessageRole.value) return
   if (props.isGenerating && editingMessageRole.value !== 'user') return
-  preservedScrollTop.value = scrollRef.value?.scrollTop ?? 0
+  // Saving usually regenerates the latest reply; follow it like a sent message.
+  jumpToBottom()
   const role = editingMessageRole.value
   const messageId = editingMessageId.value
   cancelEdit()

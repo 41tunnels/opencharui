@@ -289,8 +289,13 @@ const editLastUserMessage = async (content: string) => {
       break
     }
   }
+  // No reply yet: the edit call itself generates one. A reply already
+  // follows: it answered the old text, so regenerate it once the edit is
+  // saved (the old reply stays as a variation).
   const shouldRegenerate =
     !store.isGenerating && lastUserIndex >= 0 && lastUserIndex === messages.length - 1
+  const shouldRegenerateReply =
+    !store.isGenerating && lastUserIndex >= 0 && lastUserIndex < messages.length - 1
   const editedMessageId = lastUserIndex >= 0 ? messages[lastUserIndex]?.id : null
 
   if (editedMessageId) {
@@ -299,7 +304,7 @@ const editLastUserMessage = async (content: string) => {
     )
   }
 
-  if (shouldRegenerate) {
+  if (shouldRegenerate || shouldRegenerateReply) {
     store.isGenerating = true
     store.streamingText = ''
     store.thinkingText = ''
@@ -307,13 +312,17 @@ const editLastUserMessage = async (content: string) => {
 
   try {
     await window.api.chat.editLastUserMessage(store.activeChat.id, content)
+    if (shouldRegenerateReply) {
+      await runRegenerateLast()
+      return
+    }
     if (shouldRegenerate) {
       await store.finishGeneration(store.activeChat.id)
     }
     syncRawFromChat()
   } catch (err) {
     store.error = err instanceof Error ? err.message : 'Failed to edit message'
-    if (shouldRegenerate) {
+    if (shouldRegenerate || shouldRegenerateReply) {
       await store.finishGeneration(store.activeChat.id)
     } else if (!store.isGenerating) {
       await store.loadChat(store.activeChat.id)
@@ -342,6 +351,15 @@ const editAssistantMessage = async (messageId: string, content: string) => {
   } catch (err) {
     store.error = err instanceof Error ? err.message : 'Failed to edit message'
     await store.loadChat(store.activeChat.id)
+    return
+  }
+
+  // An earlier reply changed, so the latest one no longer follows from it.
+  // Editing the latest reply itself does not regenerate: that would bury
+  // what was just written under a new variation.
+  const last = store.activeChat?.messages.at(-1)
+  if (last?.role === 'assistant' && last.id !== messageId) {
+    await regenerateLast()
   }
 }
 
