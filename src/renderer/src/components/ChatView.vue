@@ -398,9 +398,13 @@ watch(
 watch(
   () => [lastUserMessageId.value, lastAssistantMessageId.value],
   () => {
-    if (editingMessageId.value) {
-      cancelEdit()
-    }
+    // A reply landing while the last message is being edited leaves that
+    // message editable, so keep the draft; close it only once the message
+    // can no longer be edited (deleted, or no longer the latest).
+    const id = editingMessageId.value
+    if (!id) return
+    const message = props.messages.find((m) => m.id === id)
+    if (!message || !canEditMessage(message)) cancelEdit()
   }
 )
 
@@ -706,7 +710,7 @@ const requestDelete = (message: Message) => {
                     v-if="canEditMessage(message)"
                     type="button"
                     class="ui-micro disabled:cursor-not-allowed disabled:opacity-35"
-                    :disabled="isGenerating"
+                    :disabled="isGenerating && !isLatestUserMessage(message)"
                     @click="startEdit(message)"
                   >
                     Edit

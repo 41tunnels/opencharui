@@ -172,6 +172,36 @@ const saveJson = async () => {
   }
 }
 
+/** The generation in flight, from the moment it starts until its
+ * `finishGeneration` has run, so an edit saved mid-reply can stop it and
+ * wait for it to wind down before starting the next one. */
+let inFlight: Promise<void> | null = null
+/** Bumped on every stop; a multi-regeneration checks it between passes. */
+let stopCount = 0
+
+const track = async (work: () => Promise<void>): Promise<void> => {
+  const run = work()
+  inFlight = run
+  try {
+    await run
+  } finally {
+    if (inFlight === run) inFlight = null
+  }
+}
+
+/** Stops the reply being written and waits until the page has caught up,
+ * so a new generation can start without the old one's cleanup landing on
+ * top of it. A stopped reply is discarded, not saved. */
+const stopGeneration = async () => {
+  const chatId = store.activeChat?.id
+  if (!chatId) return
+  stopCount += 1
+  const run = inFlight
+  await window.api.chat.abort(chatId)
+  await run
+  await store.loadChat(chatId)
+}
+
 const send = async (content: string) => {
   if (!store.activeChat || store.isGenerating) return
   store.error = null
@@ -179,14 +209,17 @@ const send = async (content: string) => {
   store.isGenerating = true
   store.streamingText = ''
   store.thinkingText = ''
-  try {
-    await window.api.chat.send(store.activeChat.id, content)
-    await store.finishGeneration(store.activeChat.id)
-    syncRawFromChat()
-  } catch (err) {
-    store.error = err instanceof Error ? err.message : 'Failed to send message'
-    await store.finishGeneration(store.activeChat.id)
-  }
+  await track(async () => {
+    if (!store.activeChat) return
+    try {
+      await window.api.chat.send(store.activeChat.id, content)
+      await store.finishGeneration(store.activeChat.id)
+      syncRawFromChat()
+    } catch (err) {
+      store.error = err instanceof Error ? err.message : 'Failed to send message'
+      await store.finishGeneration(store.activeChat.id)
+    }
+  })
 }
 
 // Fired on a pause in typing. The compaction itself decides whether
@@ -209,6 +242,7 @@ const compactIfDue = async () => {
 
 const abort = () => {
   if (!store.activeChat) return
+  stopCount += 1
   window.api.chat.abort(store.activeChat.id)
   void store.finishGeneration(store.activeChat.id)
 }
@@ -233,24 +267,30 @@ const regenerateLast = async () => {
   if (!store.activeChat || store.isGenerating) return
   store.error = null
   store.isGenerating = true
-  await runRegenerateLast()
+  await track(async () => {
+    await runRegenerateLast()
+  })
 }
 
 const regenerateLastMultiple = async (count: number) => {
   if (!store.activeChat || store.isGenerating || count < 1) return
   store.error = null
   store.isGenerating = true
+  const stopsAtStart = stopCount
 
-  for (let i = 0; i < count; i++) {
-    if (!store.activeChat) break
-    if (i > 0) {
-      store.isGenerating = true
-      store.streamingText = ''
-      store.thinkingText = ''
+  await track(async () => {
+    for (let i = 0; i < count; i++) {
+      // A stopped pass ends quietly, so check for a stop before the next.
+      if (!store.activeChat || stopCount !== stopsAtStart) break
+      if (i > 0) {
+        store.isGenerating = true
+        store.streamingText = ''
+        store.thinkingText = ''
+      }
+      const ok = await runRegenerateLast()
+      if (!ok) break
     }
-    const ok = await runRegenerateLast()
-    if (!ok) break
-  }
+  })
 }
 
 const variationPrev = async (messageId: string) => {
@@ -277,57 +317,65 @@ const variationNext = async (messageId: string) => {
   }
 }
 
+/** Index of the latest user message, or -1. */
+const lastUserIndexOf = (messages: { role: string }[]): number => {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === 'user') return index
+  }
+  return -1
+}
+
+/** Shows the edited text at once, before it is saved. */
+const showEditedLastUserMessage = (content: string) => {
+  if (!store.activeChat) return
+  const messages = store.activeChat.messages
+  const editedId = messages[lastUserIndexOf(messages)]?.id
+  if (!editedId) return
+  store.activeChat.messages = messages.map((message) =>
+    message.id === editedId ? { ...message, content } : message
+  )
+}
+
 const editLastUserMessage = async (content: string) => {
   if (!store.activeChat) return
   store.error = null
+  showEditedLastUserMessage(content)
+
+  // A reply being written answers the old text: stop it (it is discarded)
+  // and write a new one for the edit instead.
+  if (store.isGenerating) {
+    await stopGeneration()
+    if (!store.activeChat) return
+    showEditedLastUserMessage(content)
+  }
 
   const messages = store.activeChat.messages
-  let lastUserIndex = -1
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index]?.role === 'user') {
-      lastUserIndex = index
-      break
-    }
-  }
+  const lastUserIndex = lastUserIndexOf(messages)
+  if (lastUserIndex < 0) return
   // No reply yet: the edit call itself generates one. A reply already
   // follows: it answered the old text, so regenerate it once the edit is
   // saved (the old reply stays as a variation).
-  const shouldRegenerate =
-    !store.isGenerating && lastUserIndex >= 0 && lastUserIndex === messages.length - 1
-  const shouldRegenerateReply =
-    !store.isGenerating && lastUserIndex >= 0 && lastUserIndex < messages.length - 1
-  const editedMessageId = lastUserIndex >= 0 ? messages[lastUserIndex]?.id : null
+  const replyFollows = lastUserIndex < messages.length - 1
 
-  if (editedMessageId) {
-    store.activeChat.messages = store.activeChat.messages.map((message) =>
-      message.id === editedMessageId ? { ...message, content } : message
-    )
-  }
+  store.isGenerating = true
+  store.streamingText = ''
+  store.thinkingText = ''
 
-  if (shouldRegenerate || shouldRegenerateReply) {
-    store.isGenerating = true
-    store.streamingText = ''
-    store.thinkingText = ''
-  }
-
-  try {
-    await window.api.chat.editLastUserMessage(store.activeChat.id, content)
-    if (shouldRegenerateReply) {
-      await runRegenerateLast()
-      return
-    }
-    if (shouldRegenerate) {
+  await track(async () => {
+    if (!store.activeChat) return
+    try {
+      await window.api.chat.editLastUserMessage(store.activeChat.id, content)
+      if (replyFollows) {
+        await runRegenerateLast()
+        return
+      }
+      await store.finishGeneration(store.activeChat.id)
+      syncRawFromChat()
+    } catch (err) {
+      store.error = err instanceof Error ? err.message : 'Failed to edit message'
       await store.finishGeneration(store.activeChat.id)
     }
-    syncRawFromChat()
-  } catch (err) {
-    store.error = err instanceof Error ? err.message : 'Failed to edit message'
-    if (shouldRegenerate || shouldRegenerateReply) {
-      await store.finishGeneration(store.activeChat.id)
-    } else if (!store.isGenerating) {
-      await store.loadChat(store.activeChat.id)
-    }
-  }
+  })
 }
 
 const editAssistantMessage = async (messageId: string, content: string) => {
