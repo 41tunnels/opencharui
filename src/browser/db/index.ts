@@ -286,6 +286,49 @@ export const deleteByKeySilent = (storeName: StoreName, key: string): Promise<vo
   return writeTx(storeName, (store) => store.delete(key)).then(() => undefined)
 }
 
+/**
+ * Runs `body` inside ONE readwrite transaction spanning `storeNames`, and
+ * resolves with the value it reports through `settle` once the transaction
+ * has committed. `body` must issue only IndexedDB requests (no awaits on
+ * anything else): a transaction commits as soon as it has no pending
+ * request, so an `await` on a non-IDB promise would end it midway.
+ *
+ * The point is atomicity *and* isolation: no other transaction can observe
+ * the stores halfway through, and a concurrent write either lands entirely
+ * before `body` runs (and is visible to its reads) or entirely after. Does
+ * not notify — callers that need a sync/cross-tab signal raise their own.
+ */
+export const transactSilent = <T> (
+  storeNames: StoreName[],
+  body: (tx: IDBTransaction, settle: (value: T) => void) => void
+): Promise<T> => {
+  return openDb().then(
+    (db) =>
+      new Promise<T>((resolve, reject) => {
+        const tx = db.transaction(storeNames, 'readwrite')
+        let settled = false
+        let value: T | undefined
+
+        tx.oncomplete = () => {
+          if (settled) resolve(value as T)
+          else reject(new Error('Transaction committed without a result'))
+        }
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
+
+        try {
+          body(tx, (result) => {
+            settled = true
+            value = result
+          })
+        } catch (err) {
+          tx.abort()
+          reject(err)
+        }
+      })
+  )
+}
+
 /** Deletes every row in a store. Used when the sync engine detects the
  * remote store was wiped/replaced (a changed `storeId`) and needs to reset
  * its local bookkeeping (`syncAcks`, cursor) for a full resync — never used

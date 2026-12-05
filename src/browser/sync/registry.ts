@@ -51,9 +51,21 @@ export interface SyncNamespace {
    * `db/tombstones.ts` — namespaces never see their own deletes here. */
   list(): Promise<LocalRecord[]>
 
+  /**
+   * The live local record with this key, built exactly as `list()` builds
+   * it, or `null` if this device does not hold it. Lets the engine see that
+   * a pulled record is byte-identical to the local copy — most often this
+   * device's own push coming back — and skip rewriting it. Optional: a
+   * namespace without it simply always applies.
+   */
+  get?(key: string): Promise<LocalRecord | null>
+
   /** Apply one remote record. Return `false` to skip it (validation
-   * failure) — the engine logs and moves on without retrying. */
-  applyData(key: string, data: unknown, updatedAt: number): Promise<boolean>
+   * failure) — the engine logs and moves on without retrying. Return
+   * `'declined'` when the write itself found the local copy newer (a
+   * namespace may re-check direction atomically with the write); the engine
+   * then treats it exactly like a record `localStamp` declined. */
+  applyData(key: string, data: unknown, updatedAt: number): Promise<boolean | 'declined'>
 
   /** Apply a remote deletion. Must tolerate the record already being gone
    * locally (idempotent, per the contract above). */

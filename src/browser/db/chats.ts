@@ -2,11 +2,11 @@ import {
   get,
   getAll,
   put,
-  putSilent,
   deleteByKey,
   deleteByKeySilent,
   getAllByIndex,
-  deleteMessagesForChat
+  deleteMessagesForChat,
+  transactSilent
 } from './index'
 import { ensureCharacterExists, getCharacter } from './characters'
 import { ensurePersonaExists, getPersona, resolvePersonaForChat } from './personas'
@@ -98,19 +98,42 @@ export const deleteChat = async (id: string): Promise<void> => {
   await deleteByKey('chats', id)
 }
 
+/** Newest `createdAt` across a chat's messages, 0 for an empty chat. */
+const newestMessageAt = (messages: readonly { createdAt: number }[]): number =>
+  messages.reduce((newest, message) => Math.max(newest, message.createdAt), 0)
+
+/** A chat's effective modification time: its own `updatedAt` folded together
+ * with its newest message. `touchChat` normally keeps the two in step, but
+ * not every message path bumps the chat (`deleteMessagesAfter` doesn't), so
+ * the fold is what makes "has newer messages" and "is newer" the same
+ * question — the one the sync engine and the server both rank on. */
+export const chatStamp = (updatedAt: number, messages: readonly { createdAt: number }[]): number =>
+  Math.max(updatedAt, newestMessageAt(messages))
+
 /**
  * Write a chat received from sync, preserving its id, `createdAt` and remote
  * `updatedAt`. Unlike `saveChat` it does NOT verify the character/persona exist
  * (a referenced entity may arrive later in the same sync batch) and writes
  * silently. `lastMessageAt` is recomputed from the incoming messages.
+ *
+ * Replacing a chat means dropping its whole message list and writing the
+ * incoming one, so it runs as ONE transaction over `chats` and `messages`.
+ * Done as a delete followed by a write per message, anything that read the
+ * chat in between — building a reply's prompt, above all — saw it cut down
+ * to its oldest messages and answered a turn from hundreds of messages back.
+ *
+ * `remoteStamp`, when given, is re-checked against the local copy inside
+ * that same transaction, and the write is skipped (`'declined'`) if the
+ * local copy has become newer since the caller last looked. Checked
+ * anywhere else, a reply saved between the check and the write would be
+ * deleted by it.
  */
-export const applySyncedChat = async (save: ChatSaveInput, updatedAt: number): Promise<void> => {
+export const applySyncedChat = async (
+  save: ChatSaveInput,
+  updatedAt: number,
+  remoteStamp?: number
+): Promise<'applied' | 'declined'> => {
   const messages = normalizeSavedMessages(save.messages, save.id)
-
-  await deleteMessagesForChat(save.id, { silent: true })
-  for (const message of messages) {
-    await putSilent('messages', message)
-  }
 
   const lastMessageAt =
     messages.length > 0 ? Math.max(...messages.map((message) => message.createdAt)) : undefined
@@ -137,7 +160,34 @@ export const applySyncedChat = async (save: ChatSaveInput, updatedAt: number): P
     ...(save.summarizedThrough !== undefined ? { summarizedThrough: save.summarizedThrough } : {}),
     ...(save.summarizedAt !== undefined ? { summarizedAt: save.summarizedAt } : {})
   }
-  await putSilent('chats', chat)
+
+  return transactSilent<'applied' | 'declined'>(['chats', 'messages'], (tx, settle) => {
+    const chats = tx.objectStore('chats')
+    const messageStore = tx.objectStore('messages')
+
+    const write = (existing: Message[]): void => {
+      for (const message of existing) messageStore.delete(message.id)
+      for (const message of messages) messageStore.put(message)
+      chats.put(chat)
+      settle('applied')
+    }
+
+    const chatRequest = chats.get(save.id)
+    const messagesRequest = messageStore.index('byChatId').getAll(save.id)
+    messagesRequest.onsuccess = () => {
+      const existing = messagesRequest.result as Message[]
+      const local = chatRequest.result as Chat | undefined
+      if (
+        remoteStamp !== undefined &&
+        local &&
+        chatStamp(local.updatedAt, existing) > remoteStamp
+      ) {
+        settle('declined')
+        return
+      }
+      write(existing)
+    }
+  })
 }
 
 /** Apply a remote chat deletion: drop the chat and its messages. */

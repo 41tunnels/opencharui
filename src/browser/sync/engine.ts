@@ -242,6 +242,31 @@ const remoteWins = async (
   return remote >= local
 }
 
+/** True when the pulled record is byte-identical to the local copy, hashed
+ * the same way a push hashes it. */
+const matchesLocal = async (
+  ns: (typeof NAMESPACES)[number],
+  record: RecordWire
+): Promise<boolean> => {
+  if (!ns.get) return false
+  const local = await ns.get(record.key)
+  if (!local) return false
+  // Blob bytes collected here are discarded: nothing is being pushed.
+  const substituted = await toBlobRefs(local.data, new Map())
+  return (await sha256Hex(JSON.stringify(substituted))) === record.hash
+}
+
+const ackRecord = (record: RecordWire, deleted: boolean): Promise<void> =>
+  meta.setAck({
+    id: meta.ackId(record.namespace, record.key),
+    namespace: record.namespace,
+    key: record.key,
+    hash: record.hash,
+    seq: record.seq,
+    deleted,
+    ackedAt: Date.now()
+  })
+
 const applyPage = async (
   records: RecordWire[],
   namespaceByName: Map<string, (typeof NAMESPACES)[number]>,
@@ -259,6 +284,14 @@ const applyPage = async (
   for (const record of dataRecords) {
     const ns = namespaceByName.get(record.namespace)
     if (!ns) continue // a namespace this build doesn't know about - ignore, don't crash
+    if (await matchesLocal(ns, record)) {
+      // Already exactly what this device holds — usually its own push
+      // coming straight back. Rewriting it would change nothing, and for a
+      // long chat it is the most expensive write sync does. Record the
+      // server's seq so the next pass knows this content is acknowledged.
+      await ackRecord(record, false)
+      continue
+    }
     const hydrated = await fromBlobRefs(record.data)
     if (!(await remoteWins(ns, record, hydrated))) {
       // Our copy is newer — applying would throw away local work
@@ -269,6 +302,12 @@ const applyPage = async (
       continue
     }
     const ok = await ns.applyData(record.key, hydrated, record.updatedAt)
+    if (ok === 'declined') {
+      // The same decision as above, reached by the write itself: the local
+      // copy changed between the check and the write (a reply landing).
+      localWon = true
+      continue
+    }
     if (!ok) {
       console.warn(`[sync] skipped invalid ${record.namespace} record ${record.key}`)
       continue
@@ -278,15 +317,7 @@ const applyPage = async (
     c.data += 1
     counts.set(ns.name, c)
     appliedAny = true
-    await meta.setAck({
-      id: meta.ackId(record.namespace, record.key),
-      namespace: record.namespace,
-      key: record.key,
-      hash: record.hash,
-      seq: record.seq,
-      deleted: false,
-      ackedAt: Date.now()
-    })
+    await ackRecord(record, false)
   }
 
   for (const record of tombstoneRecords) {
@@ -305,15 +336,7 @@ const applyPage = async (
     c.deleted += 1
     counts.set(ns.name, c)
     appliedAny = true
-    await meta.setAck({
-      id: meta.ackId(record.namespace, record.key),
-      namespace: record.namespace,
-      key: record.key,
-      hash: record.hash,
-      seq: record.seq,
-      deleted: true,
-      ackedAt: Date.now()
-    })
+    await ackRecord(record, true)
   }
 
   return { appliedRemote: appliedAny, localWon }
