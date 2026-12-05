@@ -174,14 +174,21 @@ describe('relayFetch: timeout while the transport never comes online', () => {
 
 describe('relayFetch: peer offline', () => {
   it('rejects a pending request when the transport reports peer_offline', async () => {
-    const { relayFetch, getSocket } = await setup(async () => {
+    let requestArrived!: () => void
+    const arrived = new Promise<void>((resolve) => (requestArrived = resolve))
+    const { transport, relayFetch, getSocket } = await setup(async () => {
       // Deliberately never respond — the request should be rejected by
       // the peer_offline signal, not by ever getting a RESP.
+      requestArrived()
     })
 
+    // peer_offline only fails requests on an established session, so wait
+    // for the handshake and for the request to reach the agent. A fixed
+    // 10ms sleep stood in for this and lost the race on slow CI runners:
+    // the signal landed before the session existed and the request hung.
+    await transport.waitUntilOnline()
     const resPromise = relayFetch('/api/tags', { method: 'GET' })
-    // Give the handshake a tick to complete before firing peer_offline.
-    await new Promise((r) => setTimeout(r, 10))
+    await arrived
     getSocket().simulatePeerOffline()
 
     await expect(resPromise).rejects.toThrow(/offline/)
