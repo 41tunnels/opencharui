@@ -348,7 +348,9 @@ const importCharacterFromFile = async () => {
         </p>
       </div>
 
-      <div class="shrink-0 border-t border-hairline px-2 py-2">
+      <!-- Shrinkable and scrollable: an open import form is taller than the space a
+           phone leaves here, and with shrink-0 it spilled over the footer below. -->
+      <div class="min-h-0 shrink overflow-y-auto border-t border-hairline px-2 py-2">
         <button type="button" class="ui-btn-outline w-full px-3 py-2 text-sm" @click="toggleImport">
           {{ showImport ? 'Cancel import' : '+ Import chat JSON' }}
         </button>
